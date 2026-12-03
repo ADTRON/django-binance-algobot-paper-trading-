@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Algo Trading Terminal</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body {
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+            min-height: 100vh;
+            color: #f8fafc;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            margin-bottom: 2rem;
+        }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.03);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 20px;
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+            padding: 1.5rem;
+        }
+        .stat-label {
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: rgba(255, 255, 255, 0.5);
+            margin-bottom: 0.5rem;
+        }
+        .stat-value { font-size: 1.5rem; font-weight: 300; margin: 0; }
+        .tax-red { color: #ef4444; }
+        .profit-green { color: #10b981; }
+        
+        .switch { position: relative; display: inline-block; width: 60px; height: 34px; margin: 0; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: rgba(255, 255, 255, 0.1); transition: .4s; border: 1px solid rgba(255,255,255,0.2); }
+        .slider:before { position: absolute; content: ""; height: 26px; width: 26px; left: 3px; bottom: 3px; background-color: #888; transition: .4s; }
+        input:checked + .slider { background-color: #10b981; border-color: #10b981; }
+        input:checked + .slider:before { transform: translateX(26px); background-color: white; }
+        .slider.round { border-radius: 34px; }
+        .slider.round:before { border-radius: 50%; }
+        .status-text { margin-right: 12px; font-weight: 600; font-size: 0.9rem; letter-spacing: 1px; }
+    </style>
+</head>
+<body class="pt-5">
+    <div class="container">
+        
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <h2 class="fw-light mb-0">ALGO <span class="fw-bold">Terminal</span></h2>
+            <div class="d-flex align-items-center glass-panel" style="padding: 0.5rem 1rem;">
+                <span id="statusText" class="status-text" style="color: #888;">OFFLINE</span>
+                <label class="switch">
+                    <input type="checkbox" id="botToggle" onchange="toggleBot(this)">
+                    <span class="slider round"></span>
+                </label>
+            </div>
+        </div>
+
+        <!-- Financial & Tax Dashboard -->
+        <div class="row mb-4 g-4">
+            <div class="col-md-3">
+                <div class="glass-panel text-center">
+                    <div class="stat-label">Gross Profit</div>
+                    <div class="stat-value profit-green" id="statProfit">$0.00</div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-panel text-center">
+                    <div class="stat-label">Gross Loss (No Offsets)</div>
+                    <div class="stat-value tax-red" id="statLoss">$0.00</div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-panel text-center">
+                    <div class="stat-label">31.2% Tax on Gains</div>
+                    <div class="stat-value tax-red" id="statTax">$0.00</div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-panel text-center">
+                    <div class="stat-label">1% TDS (On Sales)</div>
+                    <div class="stat-value text-warning" id="statTDS">$0.00</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="glass-panel">
+            <div style="position: relative; height: 50vh; width: 100%;">
+                <canvas id="tradeChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        async function toggleBot(checkbox) {
+            checkbox.disabled = true; 
+            const action = checkbox.checked ? 'start' : 'stop';
+            try {
+                const response = await fetch('/dashboard/api/toggle/', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: action })
+                });
+                const data = await response.json();
+                updateSwitchUI(data.is_running);
+            } catch (e) { console.error(e); }
+            checkbox.disabled = false;
+        }
+
+        function updateSwitchUI(isRunning) {
+            document.getElementById('botToggle').checked = isRunning;
+            const statusText = document.getElementById('statusText');
+            if (isRunning) {
+                statusText.innerText = "ONLINE";
+                statusText.style.color = "#10b981"; 
+            } else {
+                statusText.innerText = "OFFLINE";
+                statusText.style.color = "#888"; 
+            }
+        }
+
+        const ctx = document.getElementById('tradeChart').getContext('2d');
+        const tradeChart = new Chart(ctx, {
+            type: 'bar',
+            data: { labels: [], datasets: [{ label: 'Execution Price', data: [], backgroundColor: [], borderRadius: 6 }] },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: { y: { min: 0 } }
+            }
+        });
+
+        async function fetchAndUpdateDashboard() {
+            try {
+                const response = await fetch('/dashboard/api/trades/');
+                const data = await response.json();
+                updateSwitchUI(data.is_running);
+
+                const prices = data.prices || [];
+                const quantities = data.quantities || []; // Fetch the quantities
+                const colors = data.colors || [];
+                
+                let grossProfit = 0;
+                let grossLoss = 0;
+                let totalSalesVolume = 0;
+                let lastBuyPrice = 0;
+
+                for (let i = 0; i < prices.length; i++) {
+                    if (colors[i] === 'green') { // BUY
+                        lastBuyPrice = prices[i];
+                    } else if (colors[i] === 'red' && lastBuyPrice > 0) { // SELL
+                        let qty = quantities[i]; // Get the trade size
+                        
+                        // Volume is Price * Quantity
+                        totalSalesVolume += (prices[i] * qty); 
+                        
+                        // Profit is (Sell Price - Buy Price) * Quantity
+                        let difference = (prices[i] - lastBuyPrice) * qty; 
+                        
+                        if (difference > 0) {
+                            grossProfit += difference;
+                        } else {
+                            grossLoss += Math.abs(difference);
+                        }
+                        lastBuyPrice = 0; 
+                    }
+                }
+
+                const capitalGainsTax = grossProfit * 0.312; 
+                const tdsPaid = totalSalesVolume * 0.01; 
+
+                document.getElementById('statProfit').innerText = '$' + grossProfit.toFixed(2);
+                document.getElementById('statLoss').innerText = '$' + grossLoss.toFixed(2);
+                document.getElementById('statTax').innerText = '$' + capitalGainsTax.toFixed(2);
+                document.getElementById('statTDS').innerText = '$' + tdsPaid.toFixed(2);
+
+                tradeChart.data.labels = data.labels || [];
+                tradeChart.data.datasets[0].data = prices;
+                tradeChart.data.datasets[0].backgroundColor = colors.map(c => c === 'green' ? '#10b981' : '#ef4444');
+                if (prices.length > 0) {
+                    tradeChart.options.scales.y.min = Math.min(...prices) - 50;
+                }
+                tradeChart.update();
+
+            } catch (error) { console.error(error); }
+        }
+
+        fetchAndUpdateDashboard();
+        setInterval(fetchAndUpdateDashboard, 5000);
+    </script>
+</body>
+</html>
